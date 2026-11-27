@@ -83,6 +83,18 @@ export function ipTicket(key: string, max: number, now = Date.now()): boolean {
   windows.set(key, { window, count });
   return count <= max;
 }
+const AI_WINDOW_MS = 600_000;
+const INSTANCE_AI_MAX = 40;
+let aiBudget = { window: -1, count: 0 };
+function takeAiSlot() {
+  const now = Date.now();
+  const window = Math.floor(now / AI_WINDOW_MS);
+  if (aiBudget.window !== window) aiBudget = { window, count: 0 };
+  if (aiBudget.count >= INSTANCE_AI_MAX)
+    return Math.ceil(((window + 1) * AI_WINDOW_MS - now) / 1000);
+  aiBudget.count++;
+  return 0;
+}
 async function readBody(req: Request) {
   if (req.body !== undefined) {
     const s =
@@ -106,6 +118,13 @@ export async function handler(req: Request, res: ServerResponse) {
   const reply = (status: number, data: unknown) => {
     res.statusCode = status;
     res.end(JSON.stringify(data));
+  };
+  const limitReply = (retryAfter: number) => {
+    res.setHeader("Retry-After", retryAfter);
+    return reply(429, {
+      error:
+        "読み取り回数の上限です。手入力で続けるか、しばらく待ってください。",
+    });
   };
   const real = Boolean(
     process.env.AI_PROVIDER && process.env.AI_PROVIDER !== "mock",
@@ -151,13 +170,8 @@ export async function handler(req: Request, res: ServerResponse) {
   if (
     !rate.allowed ||
     (real && !ipTicket(key, Math.max(1, Number(process.env.IP_RATE_MAX) || 60)))
-  ) {
-    res.setHeader("Retry-After", real ? 600 : rate.retryAfter);
-    return reply(429, {
-      error:
-        "読み取り回数の上限です。手入力で続けるか、しばらく待ってください。",
-    });
-  }
+  )
+    return limitReply(real ? 600 : rate.retryAfter);
   let input: ReadInput;
   try {
     input = validateInput(await readBody(req));
@@ -167,7 +181,14 @@ export async function handler(req: Request, res: ServerResponse) {
     });
   }
   try {
-    return reply(200, await transcribe(input, createProvider()));
+    let retryAfter = 0;
+    const provider = createProvider(process.env, (resource, options) => {
+      retryAfter = takeAiSlot();
+      if (retryAfter) throw new Error("AI call limit");
+      return fetch(resource, { ...options, redirect: "error" });
+    });
+    const result = await transcribe(input, provider);
+    return retryAfter ? limitReply(retryAfter) : reply(200, result);
   } catch {
     return reply(503, {
       error: "AI の設定を確認できません。途中式を手入力して続けてください。",

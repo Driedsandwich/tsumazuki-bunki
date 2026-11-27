@@ -644,6 +644,18 @@ function ipTicket(key, max, now = Date.now()) {
   windows.set(key, { window, count });
   return count <= max;
 }
+var AI_WINDOW_MS = 6e5;
+var INSTANCE_AI_MAX = 40;
+var aiBudget = { window: -1, count: 0 };
+function takeAiSlot() {
+  const now = Date.now();
+  const window = Math.floor(now / AI_WINDOW_MS);
+  if (aiBudget.window !== window) aiBudget = { window, count: 0 };
+  if (aiBudget.count >= INSTANCE_AI_MAX)
+    return Math.ceil(((window + 1) * AI_WINDOW_MS - now) / 1e3);
+  aiBudget.count++;
+  return 0;
+}
 async function readBody(req) {
   if (req.body !== void 0) {
     const s = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
@@ -666,6 +678,12 @@ async function handler(req, res) {
   const reply = (status, data) => {
     res.statusCode = status;
     res.end(JSON.stringify(data));
+  };
+  const limitReply = (retryAfter) => {
+    res.setHeader("Retry-After", retryAfter);
+    return reply(429, {
+      error: "\u8AAD\u307F\u53D6\u308A\u56DE\u6570\u306E\u4E0A\u9650\u3067\u3059\u3002\u624B\u5165\u529B\u3067\u7D9A\u3051\u308B\u304B\u3001\u3057\u3070\u3089\u304F\u5F85\u3063\u3066\u304F\u3060\u3055\u3044\u3002"
+    });
   };
   const real = Boolean(
     process.env.AI_PROVIDER && process.env.AI_PROVIDER !== "mock"
@@ -704,12 +722,8 @@ async function handler(req, res) {
     req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown"
   ).split(",")[0].trim();
   const key = createHmac("sha256", secret || "mock-free-local").update(ip).digest("hex");
-  if (!rate.allowed || real && !ipTicket(key, Math.max(1, Number(process.env.IP_RATE_MAX) || 60))) {
-    res.setHeader("Retry-After", real ? 600 : rate.retryAfter);
-    return reply(429, {
-      error: "\u8AAD\u307F\u53D6\u308A\u56DE\u6570\u306E\u4E0A\u9650\u3067\u3059\u3002\u624B\u5165\u529B\u3067\u7D9A\u3051\u308B\u304B\u3001\u3057\u3070\u3089\u304F\u5F85\u3063\u3066\u304F\u3060\u3055\u3044\u3002"
-    });
-  }
+  if (!rate.allowed || real && !ipTicket(key, Math.max(1, Number(process.env.IP_RATE_MAX) || 60)))
+    return limitReply(real ? 600 : rate.retryAfter);
   let input;
   try {
     input = validateInput(await readBody(req));
@@ -719,7 +733,14 @@ async function handler(req, res) {
     });
   }
   try {
-    return reply(200, await transcribe(input, createProvider()));
+    let retryAfter = 0;
+    const provider = createProvider(process.env, (resource, options) => {
+      retryAfter = takeAiSlot();
+      if (retryAfter) throw new Error("AI call limit");
+      return fetch(resource, { ...options, redirect: "error" });
+    });
+    const result = await transcribe(input, provider);
+    return retryAfter ? limitReply(retryAfter) : reply(200, result);
   } catch {
     return reply(503, {
       error: "AI \u306E\u8A2D\u5B9A\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093\u3002\u9014\u4E2D\u5F0F\u3092\u624B\u5165\u529B\u3057\u3066\u7D9A\u3051\u3066\u304F\u3060\u3055\u3044\u3002"
