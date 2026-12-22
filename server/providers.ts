@@ -2,6 +2,40 @@ import type { Provider, ReadInput } from "../src/core/provider";
 import { samples } from "../src/core/samples";
 import { rules } from "../src/core/rules";
 type Env = Record<string, string | undefined>;
+// Leave room for UTF-8 and JSON escaping around the model output.
+const MAX_RESPONSE_BYTES = 256 * 1024;
+
+async function readProviderJson(response: Response) {
+  if (
+    !response.ok ||
+    Number(response.headers.get("content-length")) > MAX_RESPONSE_BYTES
+  ) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error(
+      response.ok ? "Provider response too large" : "Provider failure",
+    );
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Provider response missing");
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw new Error("Provider response too large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks, bytes)));
+}
+
 export function createProvider(
   env: Env = process.env,
   send: typeof fetch = fetch,
@@ -64,6 +98,7 @@ export function createProvider(
       });
       const response = await send(`${base}/chat/completions`, {
         method: "POST",
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${env.AI_API_KEY}`,
           "Content-Type": "application/json",
@@ -87,8 +122,7 @@ export function createProvider(
           ],
         }),
       });
-      if (!response.ok) throw new Error("Provider failure");
-      const body = await response.json();
+      const body = await readProviderJson(response);
       const content = body?.choices?.[0]?.message?.content;
       // Return invalid data to the single retry owner, including invalid JSON.
       if (typeof content !== "string" || content.length > 24000) return null;
