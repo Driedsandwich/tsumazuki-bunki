@@ -185,7 +185,7 @@ export async function handler(req: Request, res: ServerResponse) {
     const provider = createProvider(process.env, (resource, options) => {
       retryAfter = takeAiSlot();
       if (retryAfter) throw new Error("AI call limit");
-      return fetch(resource, { ...options, redirect: "error" });
+      return fetch(resource, options);
     });
     const result = await transcribe(input, provider);
     return retryAfter ? limitReply(retryAfter) : reply(200, result);

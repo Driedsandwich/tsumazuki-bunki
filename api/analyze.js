@@ -450,6 +450,36 @@ var rules = definitions.map((def) => ({
 }));
 
 // server/providers.ts
+var MAX_RESPONSE_BYTES = 256 * 1024;
+async function readProviderJson(response) {
+  if (!response.ok || Number(response.headers.get("content-length")) > MAX_RESPONSE_BYTES) {
+    void response.body?.cancel().catch(() => {
+    });
+    throw new Error(
+      response.ok ? "Provider response too large" : "Provider failure"
+    );
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Provider response missing");
+  const chunks = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => {
+        });
+        throw new Error("Provider response too large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks, bytes)));
+}
 function createProvider(env = process.env, send = fetch) {
   if (!env.AI_PROVIDER || env.AI_PROVIDER === "mock")
     return {
@@ -500,6 +530,7 @@ function createProvider(env = process.env, send = fetch) {
       });
       const response = await send(`${base}/chat/completions`, {
         method: "POST",
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${env.AI_API_KEY}`,
           "Content-Type": "application/json"
@@ -521,8 +552,7 @@ function createProvider(env = process.env, send = fetch) {
           ]
         })
       });
-      if (!response.ok) throw new Error("Provider failure");
-      const body = await response.json();
+      const body = await readProviderJson(response);
       const content = body?.choices?.[0]?.message?.content;
       if (typeof content !== "string" || content.length > 24e3) return null;
       try {
@@ -737,7 +767,7 @@ async function handler(req, res) {
     const provider = createProvider(process.env, (resource, options) => {
       retryAfter = takeAiSlot();
       if (retryAfter) throw new Error("AI call limit");
-      return fetch(resource, { ...options, redirect: "error" });
+      return fetch(resource, options);
     });
     const result = await transcribe(input, provider);
     return retryAfter ? limitReply(retryAfter) : reply(200, result);
