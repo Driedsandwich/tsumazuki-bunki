@@ -75,6 +75,8 @@ export const op = (
   right: Expr,
 ): Expr => ({ type, left, right });
 export function normalizeInput(text: string) {
+  if (/[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/.test(text))
+    throw new Error("上付き・下付きの数字は使えません。");
   const normalized = text.normalize("NFKC");
   if (/\d\s+\d/.test(normalized))
     throw new Error("数と数の間に計算記号が必要です。");

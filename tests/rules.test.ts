@@ -164,3 +164,12 @@ it("diagnoses a long valid expression without reparsing expanded display text", 
   const source = `3(${"x+".repeat(38)}2)=120`;
   expect(diagnose(source, ["x=59/57"]).candidates).toContain("distribute-tail");
 });
+
+it("rejects superscript and subscript digits in diagnoses and answers", () => {
+  const ids = diagnose("-(x+3)=5", ["-x+3=5"]).candidates;
+  const probe = findProbe(ids)!;
+  expect(() => diagnose("x=12", ["x=1²"])).toThrow("上付き");
+  expect(() => narrow(ids, probe, "1₀")).toThrow("下付き");
+  expect(() => checkPractice(practice("minus-tail")[1], "²")).toThrow("上付き");
+  expect(narrow(ids, probe, "ｘ＝２２÷２")).toEqual(["minus-tail"]);
+});

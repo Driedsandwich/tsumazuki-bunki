@@ -10,7 +10,7 @@ export default function MathText({
   marked?: string;
 }) {
   function tokens(text: string): ReactNode {
-    return text.split(/((?<![\d./])-?\d+\/\d+(?![\d./])|x)/g).map((part, i) => {
+    return text.split(/((?<![\d./])(?:(?<![x)\d.]\s*)-)?\d+\/\d+(?![\d./])|x)/g).map((part, i) => {
       if (part === "x") return <i key={i}>x</i>;
       if (/^-?\d+\/\d+$/.test(part)) {
         const [top, bottom] = part.split("/");
