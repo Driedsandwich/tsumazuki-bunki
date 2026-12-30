@@ -2,6 +2,7 @@ import { useState } from "react";
 import MathText from "./MathText";
 import InkEntrance from "./InkEntrance";
 import type { TranscriptLine } from "../core/provider";
+export type ReviewLine = TranscriptLine & { manual?: boolean };
 export default function ReviewPanel({
   problem,
   setProblem,
@@ -15,8 +16,8 @@ export default function ReviewPanel({
 }: {
   problem: string;
   setProblem: (s: string) => void;
-  lines: TranscriptLine[];
-  setLines: (lines: TranscriptLine[]) => void;
+  lines: ReviewLine[];
+  setLines: (lines: ReviewLine[]) => void;
   image?: string;
   message: string;
   calls: number;
@@ -26,7 +27,14 @@ export default function ReviewPanel({
   const [checked, setChecked] = useState(false);
   function change(index: number, expression: string) {
     setChecked(false);
-    setLines(lines.map((l, i) => (i === index ? { ...l, expression } : l)));
+    setLines(
+      lines.map((line, i) => {
+        if (i !== index) return line;
+        return calls
+          ? { expression, unreadable: false, confidence: 1, manual: true }
+          : { ...line, expression };
+      }),
+    );
   }
   return (
     <section className="review-page">
@@ -42,14 +50,17 @@ export default function ReviewPanel({
       </p>
       <div className="card problem-band">
         <span className="paper-label">問題</span>
-        <MathText value={problem} />
+        {problem.length > 240 ? (
+          <p role="alert" className="error">問題の式は 240 文字までです。</p>
+        ) : (
+          <MathText value={problem} />
+        )}
         <details>
           <summary>問題の式を修正</summary>
           <label htmlFor="review-problem">問題の式</label>
           <input
             id="review-problem"
             value={problem}
-            maxLength={240}
             onChange={(e) => {
               setChecked(false);
               setProblem(e.target.value);
@@ -98,7 +109,9 @@ export default function ReviewPanel({
             >
               <label htmlFor={`line-${index}`}>
                 {index + 1} 行目{" "}
-                {line.unreadable || line.confidence < 0.8 ? (
+                {line.manual ? (
+                  <span className="optional">手入力</span>
+                ) : line.unreadable || line.confidence < 0.8 ? (
                   <span className="warning-tag">
                     要確認 · 読み取りの確かさ{" "}
                     {Math.round(line.confidence * 100)}%
@@ -109,11 +122,13 @@ export default function ReviewPanel({
                   </span>
                 )}
               </label>
+              {line.expression.length > 240 && (
+                <p role="alert" className="error">途中式は 1 行 240 文字までです。</p>
+              )}
               <div className="row">
                 <input
                   id={`line-${index}`}
                   value={line.expression}
-                  maxLength={240}
                   onChange={(e) => change(index, e.target.value)}
                 />
                 <button
@@ -174,8 +189,12 @@ export default function ReviewPanel({
             className="primary full"
             disabled={
               !checked ||
+              problem.length > 240 ||
               lines.some(
-                (l) => !l.expression.trim() || l.expression.includes("?"),
+                (l) =>
+                  !l.expression.trim() ||
+                  l.expression.length > 240 ||
+                  l.expression.includes("?"),
               )
             }
             onClick={onConfirm}

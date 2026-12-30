@@ -17,6 +17,7 @@ export default function InputPanel({
   busy,
   mode,
   spent,
+  usesAI,
 }: {
   draft: Draft;
   setDraft: (v: Draft) => void;
@@ -25,12 +26,11 @@ export default function InputPanel({
   busy: boolean;
   mode: string;
   spent: boolean;
+  usesAI: boolean;
 }) {
   const [imageError, setImageError] = useState("");
   const serial = useRef(0);
   const [loading, setLoading] = useState(false);
-  const usesAI =
-    mode === "live" && !spent && (!!draft.image || !!draft.words.trim());
   return (
     <>
       <div className="home-overview">
@@ -111,11 +111,13 @@ export default function InputPanel({
         <input
           id="problem"
           value={draft.problem}
-          maxLength={240}
           placeholder="例：3x + 4 = 19"
           disabled={busy || loading}
           onChange={(e) => setDraft({ ...draft, problem: e.target.value })}
         />
+        {draft.problem.length > 240 && (
+          <p role="alert" className="error">問題の式は 240 文字までです。</p>
+        )}
         <p className="hint">
           分数は x/3、かっこは 2(x+3)、小数は 0.5x と書けます。
         </p>
@@ -126,18 +128,20 @@ export default function InputPanel({
           id="work"
           rows={4}
           value={draft.text}
-          maxLength={5000}
           placeholder={"3x = 19 + 4\nx = 23/3"}
           disabled={busy || loading || !!draft.image}
           onChange={(e) => setDraft({ ...draft, text: e.target.value })}
         />
+        {!draft.image && draft.text.length > 5000 && (
+          <p role="alert" className="error">途中式は合計 5000 文字までです。</p>
+        )}
         <div className="upload">
           <label htmlFor="photo">または、答案の写真を選ぶ</label>
           <input
             id="photo"
             type="file"
             accept="image/jpeg,image/png,image/webp"
-            disabled={busy || loading}
+            disabled={busy || loading || spent}
             onChange={async (e) => {
               const f = e.target.files?.[0];
               if (!f) return;
@@ -148,7 +152,8 @@ export default function InputPanel({
                 const image = await prepareImage(f);
                 if (request === serial.current) setDraft({ ...draft, image });
               } catch (error) {
-                setImageError((error as Error).message);
+                if (request === serial.current)
+                  setImageError((error as Error).message);
               } finally {
                 if (request === serial.current) setLoading(false);
                 e.target.value = "";
@@ -159,6 +164,11 @@ export default function InputPanel({
             JPEG・PNG・WebP、12 MB
             まで。名前が写らないよう式の部分だけにしてください。
           </p>
+          {spent && !busy && (
+            <p className="notice">
+              読み取りは使用済みです。途中式は手入力で修正できます。
+            </p>
+          )}
           {mode !== "live" && (
             <p className="notice">
               現在は見本・手入力で試せます。新しい写真は自動では読み取れません。見本の写真、または新しい途中式の手入力で試せます。
@@ -179,8 +189,11 @@ export default function InputPanel({
               />
               <button
                 className="text-button"
+                disabled={busy}
                 onClick={() => {
                   serial.current++;
+                  setLoading(false);
+                  setImageError("");
                   setDraft({ ...draft, image: undefined });
                 }}
               >
@@ -195,12 +208,14 @@ export default function InputPanel({
         <textarea
           id="words"
           rows={2}
-          maxLength={1000}
           value={draft.words}
           disabled={busy || loading}
           placeholder="例：移項したから、足しました。"
           onChange={(e) => setDraft({ ...draft, words: e.target.value })}
         />
+        {draft.words.length > 1000 && (
+          <p role="alert" className="error">生徒の言葉は 1000 文字までです。</p>
+        )}
         <p className="hint">
           生徒がどう考えたかを書けます。AI
           が使えるときは、この言葉も読み取ります。
@@ -219,7 +234,9 @@ export default function InputPanel({
             busy ||
             loading ||
             !draft.problem.trim() ||
-            (!draft.image && !draft.text.trim())
+            draft.problem.length > 240 ||
+            draft.words.length > 1000 ||
+            (!draft.image && (!draft.text.trim() || draft.text.length > 5000))
           }
           onClick={onRead}
         >

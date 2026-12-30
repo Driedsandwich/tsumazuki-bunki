@@ -1,18 +1,32 @@
-import { useEffect, useRef, useState } from "react";
+import { Activity, useEffect, useRef, useState } from "react";
 import { diagnose, type Diagnosis, type Hint } from "./core/diagnose";
-import type { TranscriptLine } from "./core/provider";
+import { normalizeInput } from "./core/math";
 import type { Sample } from "./core/samples";
 import { read } from "./client";
 import Journey from "./ui/Journey";
 import InputPanel, { type Draft } from "./ui/InputPanel";
-import ReviewPanel from "./ui/ReviewPanel";
+import ReviewPanel, { type ReviewLine } from "./ui/ReviewPanel";
 import DiagnosisPanel from "./ui/DiagnosisPanel";
 const blank: Draft = { problem: "", text: "", words: "" };
+function manualLines(text: string): ReviewLine[] {
+  return text
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((expression) => ({ expression, unreadable: false, confidence: 1 }));
+}
+function sameNotation(typed: string, read: string) {
+  if (typed === read) return true;
+  try {
+    return normalizeInput(typed) === normalizeInput(read);
+  } catch {
+    return false;
+  }
+}
 export default function App() {
   const [mode, setMode] = useState("mock"),
     [draft, setDraft] = useState<Draft>(blank),
     [step, setStep] = useState<"input" | "review" | "result">("input");
-  const [lines, setLines] = useState<TranscriptLine[]>([]),
+  const [lines, setLines] = useState<ReviewLine[]>([]),
     [hints, setHints] = useState<Hint[]>([]),
     [sample, setSample] = useState<Sample | null>(null),
     [diagnosis, setDiagnosis] = useState<Diagnosis | null>(null);
@@ -22,6 +36,20 @@ export default function App() {
     [calls, setCalls] = useState(0),
     [spent, setSpent] = useState(false);
   const heading = useRef<HTMLElement>(null);
+  const readSource = useRef<Pick<Draft, "problem" | "words" | "image"> | null>(
+    null,
+  );
+  const isSampleDraft =
+    sample !== null &&
+    !draft.image &&
+    draft.problem === sample.problem &&
+    draft.text === sample.lines.join("\n") &&
+    draft.words === sample.words;
+  const usesAI =
+    mode === "live" &&
+    !spent &&
+    !isSampleDraft &&
+    (!!draft.image || !!draft.words.trim());
   const [inputTarget, setInputTarget] = useState<"home" | "own">("home");
   useEffect(() => {
     fetch("/api/analyze", { signal: AbortSignal.timeout(5000) })
@@ -38,6 +66,7 @@ export default function App() {
     }
   }, [step, inputTarget]);
   function reset(target: "home" | "own" = "home") {
+    readSource.current = null;
     setInputTarget(target);
     setDraft(blank);
     setStep("input");
@@ -51,6 +80,7 @@ export default function App() {
     setSpent(false);
   }
   function choose(s: Sample) {
+    readSource.current = null;
     setDraft({
       problem: s.problem,
       text: s.lines.join("\n"),
@@ -78,7 +108,6 @@ export default function App() {
     setBusy(true);
     setError("");
     setSample(null);
-    setHints([]);
     try {
       if (draft.image && mode !== "live") {
         setError(
@@ -86,35 +115,59 @@ export default function App() {
         );
         return;
       }
-      if ((!draft.image && !draft.words.trim()) || mode !== "live" || spent) {
+      if (!usesAI) {
+        const source = readSource.current;
+        if (
+          source?.problem === draft.problem &&
+          source.image === draft.image &&
+          source.words === draft.words &&
+          draft.text === lines.map((line) => line.expression).join("\n")
+        ) {
+          setStep("review");
+          return;
+        }
+        readSource.current = null;
+        setHints([]);
         if (!draft.text.trim())
           throw new Error(
             "読み取りは使用済みです。写真を外して途中式を手入力してください。",
           );
-        setLines(
-          draft.text
-            .split("\n")
-            .filter((s) => s.trim())
-            .map((expression) => ({
-              expression,
-              unreadable: false,
-              confidence: 1,
-            })),
-        );
+        setLines(manualLines(draft.text));
         setMessage("手入力の途中式です。問題と各行を見比べてください。");
         setStep("review");
         return;
       }
       setSpent(true);
-      const result = await read({
+      const input = {
         problem: draft.problem,
         words: draft.words,
         ...(draft.image ? { image: draft.image } : { text: draft.text }),
-      });
+      };
+      const result = await read(input);
       setCalls(result.calls);
       setMessage(result.message);
       if (result.transcript) {
-        setLines(result.transcript.lines);
+        readSource.current = input;
+        const readLines = result.transcript.lines;
+        if (draft.image) {
+          setLines(readLines);
+        } else {
+          const typed = manualLines(draft.text);
+          const reviewed: ReviewLine[] = typed.map((line, i) => {
+            const readLine = readLines[i];
+            return readLine && sameNotation(line.expression, readLine.expression)
+              ? { ...readLine, expression: line.expression }
+              : { ...line, manual: true };
+          });
+          setLines(reviewed);
+          if (
+            reviewed.length !== readLines.length ||
+            reviewed.some((line) => line.manual)
+          )
+            setMessage(
+              "要確認：読み取りが手入力と異なるため、入力した途中式を表示しています。",
+            );
+        }
         setHints(result.transcript.hints);
         setStep("review");
       } else {
@@ -175,19 +228,27 @@ export default function App() {
             busy={busy}
             mode={mode}
             spent={spent}
+            usesAI={usesAI}
           />
         )}
         {step === "review" && (
           <ReviewPanel
             problem={draft.problem}
-            setProblem={(problem) => setDraft({ ...draft, problem })}
+            setProblem={(problem) => {
+              setDiagnosis(null);
+              setDraft({ ...draft, problem });
+            }}
             lines={lines}
-            setLines={setLines}
+            setLines={(next) => {
+              setDiagnosis(null);
+              setLines(next);
+            }}
             image={draft.image}
             message={message}
             calls={calls}
             onConfirm={confirm}
             onBack={() => {
+              setDiagnosis(null);
               setDraft({
                 ...draft,
                 text: lines.map((l) => l.expression).join("\n"),
@@ -198,19 +259,21 @@ export default function App() {
             }}
           />
         )}
-        {step === "result" && diagnosis && (
-          <DiagnosisPanel
-            diagnosis={diagnosis}
-            problem={draft.problem}
-            lines={lines.map((line) => line.expression)}
-            sampleRule={sample?.expected}
-            onEdit={() => {
-              setStep("review");
-              setError("");
-            }}
-            onReset={() => reset()}
-            onOwn={() => reset("own")}
-          />
+        {diagnosis && (
+          <Activity mode={step === "result" ? "visible" : "hidden"}>
+            <DiagnosisPanel
+              diagnosis={diagnosis}
+              problem={draft.problem}
+              lines={lines.map((line) => line.expression)}
+              sampleRule={sample?.expected}
+              onEdit={() => {
+                setStep("review");
+                setError("");
+              }}
+              onReset={() => reset()}
+              onOwn={() => reset("own")}
+            />
+          </Activity>
         )}
         <footer>
           <p>AI は読み取る。人が直す。コードで確かめる。</p>

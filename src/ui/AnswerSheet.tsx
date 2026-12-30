@@ -95,7 +95,9 @@ export default function AnswerSheet({
                   ↖{" "}
                   {selected
                     ? selected.explanation
-                    : "この途中式に合う誤り方が複数あります。"}
+                    : diagnosis.status === "unknown"
+                      ? "この途中式に合う誤り方を特定できませんでした。"
+                      : "この途中式に合う誤り方が複数あります。"}
                 </p>
               </div>
             )}

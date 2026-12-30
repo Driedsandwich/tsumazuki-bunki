@@ -117,6 +117,8 @@ var num = (v) => ({
 var X = { type: "x" };
 var op = (type, left, right) => ({ type, left, right });
 function normalizeInput(text) {
+  if (/[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/.test(text))
+    throw new Error("\u4E0A\u4ED8\u304D\u30FB\u4E0B\u4ED8\u304D\u306E\u6570\u5B57\u306F\u4F7F\u3048\u307E\u305B\u3093\u3002");
   const normalized = text.normalize("NFKC");
   if (/\d\s+\d/.test(normalized))
     throw new Error("\u6570\u3068\u6570\u306E\u9593\u306B\u8A08\u7B97\u8A18\u53F7\u304C\u5FC5\u8981\u3067\u3059\u3002");
